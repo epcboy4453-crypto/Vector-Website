@@ -1,0 +1,2157 @@
+/* Nexora application core — eager. */
+// script.js
+async function getUserInfo() {
+    const countryEl = document.getElementById('userCountry');
+    function countryNameFromCode(code) {
+        if (!code) return '';
+        const normalized = String(code).trim().toUpperCase();
+        try {
+            if (typeof Intl.DisplayNames === 'function') {
+                return new Intl.DisplayNames(['id'], { type: 'region' }).of(normalized) || normalized;
+            }
+        } catch (e) {}
+        return normalized;
+    }
+
+    function countryFlag(code) {
+        const normalized = String(code || '').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(normalized)) return '';
+        return String.fromCodePoint(...Array.from(normalized).map(char => 127397 + char.charCodeAt(0)));
+    }
+
+    function showCountry(name, code, source) {
+        if (!countryEl || !name) return false;
+        const flag = countryFlag(code);
+        countryEl.textContent = (flag ? flag + ' ' : '') + name;
+        countryEl.dataset.countryCode = code || '';
+        countryEl.dataset.countrySource = source || '';
+        countryEl.title = source ? 'Sumber deteksi: ' + source : '';
+        return true;
+    }
+
+    function deviceCountryFallback() {
+        let code = '';
+        try {
+            const locale = String(navigator.language || (navigator.languages && navigator.languages[0]) || '');
+            const match = locale.match(/[-_]([A-Za-z]{2})$/);
+            if (match) code = match[1].toUpperCase();
+        } catch (e) {}
+
+        if (!code) {
+            try {
+                const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                const timezoneCountry = {
+                    'Asia/Jakarta':'ID','Asia/Makassar':'ID','Asia/Jayapura':'ID','Asia/Pontianak':'ID',
+                    'Asia/Kuala_Lumpur':'MY','Asia/Singapore':'SG','Asia/Bangkok':'TH','Asia/Manila':'PH',
+                    'Asia/Tokyo':'JP','Asia/Seoul':'KR','Asia/Shanghai':'CN','Asia/Hong_Kong':'HK',
+                    'Asia/Kolkata':'IN','Asia/Dubai':'AE','Europe/London':'GB','Europe/Paris':'FR',
+                    'America/New_York':'US','America/Chicago':'US','America/Denver':'US','America/Los_Angeles':'US',
+                    'Australia/Sydney':'AU','Pacific/Auckland':'NZ'
+                };
+                code = timezoneCountry[zone] || '';
+            } catch (e) {}
+        }
+
+        return code ? { code, name: countryNameFromCode(code) } : null;
+    }
+
+    async function fetchJsonWithTimeout(url, timeoutMs) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+            const response = await window.NexoraFetch(url, {
+                method: 'GET',
+                mode: 'cors',
+                cache: 'no-store',
+                credentials: 'omit',
+                headers: { 'Accept': 'application/json' },
+                signal: controller ? controller.signal : undefined
+            });
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            return await response.json();
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    async function detectCountry() {
+        if (countryEl) countryEl.textContent = 'Mendeteksi...';
+
+        const providers = [
+            {
+                name: 'ipwho.is',
+                url: 'https://ipwho.is/?fields=success,country,country_code',
+                parse: data => data && data.success !== false && data.country
+                    ? { name: data.country, code: data.country_code || '' } : null
+            },
+            {
+                name: 'ipapi.co',
+                url: 'https://ipapi.co/json/',
+                parse: data => data && !data.error && (data.country_name || data.country)
+                    ? { name: data.country_name || countryNameFromCode(data.country), code: data.country_code || data.country || '' } : null
+            },
+            {
+                name: 'country.is',
+                url: 'https://api.country.is/',
+                parse: data => data && data.country
+                    ? { name: countryNameFromCode(data.country), code: data.country } : null
+            }
+        ];
+
+        for (const provider of providers) {
+            try {
+                const data = await fetchJsonWithTimeout(provider.url, 5500);
+                const result = provider.parse(data);
+                if (result && result.name) {
+                    showCountry(result.name, result.code, provider.name);
+                    return true;
+                }
+            } catch (_) {
+                // Provider geolokasi publik dapat membatasi request (429) atau
+                // diblokir oleh privacy tools. Lanjutkan ke provider berikutnya;
+                // fallback perangkat di bawah tetap menampilkan negara.
+            }
+        }
+
+        const fallback = deviceCountryFallback();
+        if (fallback) {
+            showCountry(fallback.name, fallback.code, 'perkiraan perangkat');
+            return true;
+        }
+        if (countryEl) {
+            countryEl.textContent = 'Tidak terdeteksi';
+            countryEl.title = 'Pastikan koneksi internet aktif dan pemblokir pelacak tidak memblokir layanan geolokasi IP.';
+        }
+        return false;
+    }
+
+    void detectCountry();
+    window.addEventListener('online', function nexoraRetryCountryOnce() {
+        detectCountry();
+    }, { once: true });
+
+    const ua = navigator.userAgent;
+    let device = 'Desktop';
+    let brand = '';
+    if (/iPhone/i.test(ua)) { device = 'Mobile'; brand = 'iPhone'; }
+    else if (/iPad/i.test(ua)) { device = 'Tablet'; brand = 'iPad'; }
+    else if (/Samsung|SM-|Galaxy/i.test(ua)) { device = 'Mobile'; brand = 'Samsung'; }
+    else if (/Xiaomi|Redmi|POCO/i.test(ua)) { device = 'Mobile'; brand = 'Xiaomi'; }
+    else if (/Oppo|Realme|OnePlus/i.test(ua)) { device = 'Mobile'; brand = 'Oppo'; }
+    else if (/Vivo|iQOO/i.test(ua)) { device = 'Mobile'; brand = 'Vivo'; }
+    else if (/Google Pixel/i.test(ua)) { device = 'Mobile'; brand = 'Google Pixel'; }
+    else if (/Nokia/i.test(ua)) { device = 'Mobile'; brand = 'Nokia'; }
+    else if (/Huawei|Honor/i.test(ua)) { device = 'Mobile'; brand = 'Huawei'; }
+    else if (/ASUS|ZenFone|ROG/i.test(ua)) { device = 'Mobile'; brand = 'ASUS'; }
+    else if (/Lenovo|Moto/i.test(ua)) { device = 'Mobile'; brand = 'Lenovo'; }
+    else if (/Android/i.test(ua)) { device = 'Mobile'; brand = 'Android'; }
+    document.getElementById('userDevice').textContent = brand ? `${brand}` : device;
+
+    let browser = 'Unknown';
+    if (ua.includes('Chrome') && !ua.includes('Edg') && !ua.includes('OPR')) browser = 'Chrome';
+    else if (ua.includes('Firefox')) browser = 'Firefox';
+    else if (ua.includes('Safari') && !ua.includes('Chrome') && !ua.includes('Edg')) browser = 'Safari';
+    else if (ua.includes('Edg')) browser = 'Edge';
+    else if (ua.includes('Opera') || ua.includes('OPR')) browser = 'Opera';
+    else if (ua.includes('UCBrowser')) browser = 'UC Browser';
+    else if (ua.includes('SamsungBrowser')) browser = 'Samsung Internet';
+    document.getElementById('userBrowser').textContent = browser;
+    document.getElementById('userStatus').textContent = '● Online';
+
+    if (navigator.getBattery) {
+        try {
+            const battery = await navigator.getBattery();
+            const level = Math.round(battery.level * 100);
+            document.getElementById('batteryFill').style.width = level + '%';
+            document.getElementById('batteryPercent').textContent = level + '%';
+        } catch {}
+    }
+}
+getUserInfo();
+
+
+
+const apiStatusChecks = [
+    {
+        id:'tikwm', name:'TikWM',
+        hosts:['tikwm.com','www.tikwm.com'], tools:[]
+    },
+    {
+        id:'nexray', name:'NexRay',
+        hosts:['api.nexray.eu.cc'],
+        tools:['fakelobby']
+    },
+    {
+        id:'siputzx', name:'Siputzx',
+        hosts:['api.siputzx.my.id'], tools:['sertifikat']
+    },
+    {
+        id:'nanzz', name:'Nanzz',
+        hosts:['api-nanzz.my.id'],
+        tools:['removebg']
+    },
+    {
+        id:'mangadex', name:'MangaDex',
+        hosts:['api.mangadex.org','uploads.mangadex.org'],
+        tools:['comicreader']
+    },
+    {
+        id:'nexoraai', name:'Nexora AI',
+        hosts:[], tools:['nexoraai']
+    },
+    {
+        id:'groqfact', name:'Groq CariFakta',
+        hosts:['api.groq.com'], tools:['carifakta']
+    },
+    {
+        id:'corsbridge', name:'CORS Bridge',
+        hosts:['api.allorigins.win','corsproxy.io','test.cors.workers.dev'],
+        tools:['getcode']
+    },
+    {
+        id:'fftoolsapi', name:'FF Tools Gateway',
+        hosts:[],
+        tools:['fftools']
+    },
+    {
+        id:'mltoolsapi', name:'ML Tools API',
+        hosts:['kyzznekoo.zone.id','api.nexray.eu.cc'],
+        tools:['mltools']
+    }
+];
+
+const apiStatusCache = Object.create(null);
+const apiLastRequest = Object.create(null);
+const toolApiMap = Object.fromEntries(
+    apiStatusChecks.flatMap(api =>
+        (api.tools || []).map(toolId => [toolId, api.id])
+    )
+);
+
+const nxTrackedNativeFetch = window.fetch.bind(window);
+
+function nxApiStateLabel(state) {
+    return ({
+        idle:'Belum diuji',
+        checking:'Memeriksa',
+        ok:'Aktif',
+        warn:'Merespons',
+        err:'Gagal'
+    })[state] || state;
+}
+
+function nxDecodeProxyTarget(rawUrl) {
+    try {
+        const url = new URL(rawUrl, location.href);
+
+        if (
+            url.hostname === 'api.allorigins.win' &&
+            url.searchParams.get('url')
+        ) {
+            return decodeURIComponent(url.searchParams.get('url'));
+        }
+
+        if (url.hostname === 'corsproxy.io') {
+            const target = url.searchParams.get('url');
+
+            if (target) return decodeURIComponent(target);
+
+            const query = url.search.slice(1);
+
+            if (/^https?%3A/i.test(query)) return decodeURIComponent(query);
+            if (/^https?:/i.test(query)) return query;
+        }
+
+        if (url.hostname === 'cors.isomorphic-git.org') {
+            const path = url.pathname.replace(/^\/+/,'');
+
+            if (/^https?:\/\//i.test(path)) {
+                return path + url.search;
+            }
+        }
+
+        return url.href;
+    } catch (error) {
+        return String(rawUrl || '');
+    }
+}
+
+function nxRequestUrl(input) {
+    if (typeof input === 'string') return input;
+    if (input && typeof input.url === 'string') return input.url;
+    return '';
+}
+
+function nxApiForUrl(rawUrl) {
+    const decoded = nxDecodeProxyTarget(rawUrl);
+
+    try {
+        const parsed = new URL(decoded, location.href);
+        const host = parsed.hostname.toLowerCase();
+
+        return apiStatusChecks.find(api =>
+            (api.hosts || []).some(candidate =>
+                host === candidate || host.endsWith('.' + candidate)
+            )
+        ) || null;
+    } catch (error) {
+        return null;
+    }
+}
+
+function nxLoadApiCache() {
+    try {
+        const saved = JSON.parse(
+            sessionStorage.getItem('nxInlineApiStatus') || '{}'
+        );
+
+        Object.keys(saved).forEach(id => {
+            const item = saved[id];
+
+            if (
+                item &&
+                item.at &&
+                Date.now() - item.at < 15 * 60 * 1000
+            ) {
+                apiStatusCache[id] = item;
+            }
+        });
+    } catch (error) {}
+}
+
+function nxSaveApiCache() {
+    try {
+        sessionStorage.setItem(
+            'nxInlineApiStatus',
+            JSON.stringify(apiStatusCache)
+        );
+    } catch (error) {}
+}
+
+function getApiById(apiId) {
+    return apiStatusChecks.find(api => api.id === apiId);
+}
+
+function updateInlineApiStatus(apiId, state, detail) {
+    document.querySelectorAll(
+        `[data-api-inline="${apiId}"]`
+    ).forEach(node => {
+        node.classList.remove(
+            'idle','checking','ok','warn','err'
+        );
+        node.classList.add(state);
+
+        const desc = node.querySelector('[data-api-desc]');
+        if (desc) desc.textContent = detail;
+
+        const label = node.querySelector('[data-api-state]');
+        if (label) label.textContent = nxApiStateLabel(state);
+    });
+}
+
+function setApiStatus(api, state, detail, meta) {
+    if (!api) return;
+
+    apiStatusCache[api.id] = {
+        state:state,
+        detail:detail,
+        at:Date.now(),
+        status:meta && meta.status || 0,
+        ms:meta && meta.ms || 0
+    };
+
+    nxSaveApiCache();
+    updateInlineApiStatus(api.id, state, detail);
+}
+
+function nxResultState(response) {
+    if (response.ok) return 'ok';
+    if (response.status >= 400 && response.status < 500) return 'warn';
+    return 'err';
+}
+
+function nxResultDetail(response, ms) {
+    if (response.ok) {
+        return 'Aktif · ' + ms + ' ms';
+    }
+
+    if (response.status >= 400 && response.status < 500) {
+        return 'Merespons HTTP ' + response.status + ' · ' + ms + ' ms';
+    }
+
+    return 'Gagal HTTP ' + (response.status || '?') + ' · ' + ms + ' ms';
+}
+
+window.fetch = async function(input, init) {
+    const rawUrl = nxRequestUrl(input);
+    const api = nxApiForUrl(rawUrl);
+
+    if (!api) {
+        return nxTrackedNativeFetch(input, init);
+    }
+
+    const started = performance.now();
+    const method = String(
+        init && init.method ||
+        input && input.method ||
+        'GET'
+    ).toUpperCase();
+
+    apiLastRequest[api.id] = {
+        url:rawUrl,
+        method:method,
+        at:Date.now()
+    };
+
+    setApiStatus(api, 'checking', 'Memeriksa API…');
+
+    try {
+        const response = await nxTrackedNativeFetch(input, init);
+        const ms = Math.max(
+            1,
+            Math.round(performance.now() - started)
+        );
+        const state = nxResultState(response);
+
+        setApiStatus(
+            api,
+            state,
+            nxResultDetail(response, ms),
+            {
+                status:response.status,
+                ms:ms
+            }
+        );
+
+        return response;
+    } catch (error) {
+        const aborted = error && error.name === 'AbortError';
+
+        setApiStatus(
+            api,
+            aborted ? 'warn' : 'err',
+            aborted
+                ? 'Dibatalkan / timeout'
+                : 'Gagal jaringan'
+        );
+
+        throw error;
+    }
+};
+
+async function probeApi(api) {
+    const last = apiLastRequest[api.id];
+
+    if (!last || last.method !== 'GET') {
+        setApiStatus(
+            api,
+            'idle',
+            'Belum diuji · jalankan fitur'
+        );
+        return null;
+    }
+
+    setApiStatus(api, 'checking', 'Mengulang request…');
+    const started = performance.now();
+
+    try {
+        const response = await nxTrackedNativeFetch(last.url, {
+            method:'GET',
+            cache:'no-store'
+        });
+
+        const ms = Math.max(
+            1,
+            Math.round(performance.now() - started)
+        );
+
+        const state = nxResultState(response);
+
+        setApiStatus(
+            api,
+            state,
+            nxResultDetail(response, ms),
+            {
+                status:response.status,
+                ms:ms
+            }
+        );
+
+        return state === 'ok' || state === 'warn';
+    } catch (error) {
+        setApiStatus(
+            api,
+            error && error.name === 'AbortError' ? 'warn' : 'err',
+            error && error.name === 'AbortError'
+                ? 'Dibatalkan / timeout'
+                : 'Gagal jaringan'
+        );
+
+        return false;
+    }
+}
+
+function apiInlineTemplate(apiId) {
+    const api = getApiById(apiId);
+
+    if (!api) return '';
+
+    const cached = apiStatusCache[api.id];
+    const state = cached ? cached.state : 'idle';
+    const detail = cached
+        ? cached.detail
+        : 'Belum diuji · jalankan fitur';
+
+    return `
+        <div class="tool-api-line ${state}"
+            data-api-inline="${api.id}">
+            <span class="tool-api-dot"></span>
+
+            <div class="tool-api-copy">
+                <b>
+                    ${api.name} API ·
+                    <span data-api-state>
+                        ${nxApiStateLabel(state)}
+                    </span>
+                </b>
+
+                <span data-api-desc>${detail}</span>
+            </div>
+
+            <button class="tool-api-refresh"
+                type="button"
+                data-api-refresh="${api.id}"
+                title="Tes ulang request API terakhir">
+                <i class="fas fa-rotate"></i>
+            </button>
+        </div>
+    `;
+}
+
+function refreshInlineApi(apiId) {
+    const cached = apiStatusCache[apiId];
+
+    if (cached) {
+        updateInlineApiStatus(
+            apiId,
+            cached.state,
+            cached.detail
+        );
+    } else {
+        updateInlineApiStatus(
+            apiId,
+            'idle',
+            'Belum diuji · jalankan fitur'
+        );
+    }
+}
+
+function mountToolApiStatus(body, toolId) {
+    const mapped = toolApiMap[toolId];
+
+    if (!mapped || body.querySelector('[data-api-inline]')) {
+        return;
+    }
+
+    const apiIds = Array.isArray(mapped)
+        ? mapped
+        : [mapped];
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'nx-tool-api-status-group';
+    wrapper.innerHTML = apiIds
+        .map(apiInlineTemplate)
+        .join('');
+
+    const title =
+        body.querySelector('.nx-source-intro h2') ||
+        body.querySelector('h2') ||
+        body.querySelector('h1');
+
+    if (title) {
+        const intro = title.closest('.nx-source-intro');
+
+        if (intro) {
+            intro.insertAdjacentElement('afterend', wrapper);
+        } else {
+            title.insertAdjacentElement('afterend', wrapper);
+        }
+    } else {
+        body.prepend(wrapper);
+    }
+
+    apiIds.forEach(refreshInlineApi);
+}
+
+document.addEventListener('click', function(event) {
+    const refresh = event.target.closest('[data-api-refresh]');
+
+    if (!refresh) return;
+
+    const api = getApiById(refresh.dataset.apiRefresh);
+
+    if (api) probeApi(api);
+});
+
+document.addEventListener('load', function(event) {
+    const target = event.target;
+
+    if (!target || !target.src) return;
+
+    const api = nxApiForUrl(target.src);
+
+    if (api) {
+        setApiStatus(api, 'ok', 'Resource aktif');
+    }
+}, true);
+
+document.addEventListener('error', function(event) {
+    const target = event.target;
+
+    if (!target || !target.src) return;
+
+    const api = nxApiForUrl(target.src);
+
+    if (api) {
+        setApiStatus(api, 'err', 'Resource gagal dimuat');
+    }
+}, true);
+
+window.addEventListener('message', function(event) {
+    const data = event.data;
+
+    if (!data || data.type !== 'nx-api-status') return;
+    const sourceFrame = document.querySelector('.nx-imported-frame');
+    if (!sourceFrame || event.source !== sourceFrame.contentWindow) return;
+
+    const api = getApiById(data.provider);
+
+    if (!api) return;
+
+    const allowed = [
+        'idle','checking','ok','warn','err'
+    ];
+
+    const state = allowed.includes(data.state)
+        ? data.state
+        : 'idle';
+
+    setApiStatus(
+        api,
+        state,
+        String(data.detail || nxApiStateLabel(state))
+    );
+});
+
+nxLoadApiCache();
+
+
+function nxProxyUrl(url) {
+    return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(url);
+}
+
+function nxBackupSources(primaryName, primaryUrl, extras) {
+    const list = [{ name: primaryName || 'Primary', url: primaryUrl }];
+    (extras || []).forEach(item => list.push(typeof item === 'string' ? { name: 'Backup', url: item } : item));
+    list.push({ name: 'Proxy Backup', url: nxProxyUrl(primaryUrl) });
+    return list;
+}
+
+async function nxFetchWithBackup(apiId, sources, options, readResponse) {
+    const api = getApiById(apiId);
+    let lastError = null;
+    for (const source of sources) {
+        try {
+            const res = await window.NexoraFetch(source.url, options || {});
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const value = await readResponse(res);
+            if (api) setApiStatus(api, 'ok', 'Online via ' + source.name);
+            return { value, source };
+        } catch (e) {
+            lastError = e;
+        }
+    }
+    if (api) setApiStatus(api, 'err', 'Semua API gagal');
+    throw lastError || new Error('Semua API gagal');
+}
+
+async function nxFetchJsonWithBackup(apiId, sources, options) {
+    const { value: data, source } = await nxFetchWithBackup(apiId, sources, options, res => res.json());
+    return { data, source };
+}
+
+async function nxFetchBlobWithBackup(apiId, sources, options) {
+    const { value: blob, source } = await nxFetchWithBackup(apiId, sources, options, res => res.blob());
+    return { blob, source };
+}
+
+function nxFindMediaUrl(data) {
+    if (!data) return null;
+    if (typeof data === 'string') {
+        const s = data.trim();
+        if (/^(https?:\/\/|blob:|data:image\/)/i.test(s)) return s;
+        if (s.length > 180 && /^[a-z0-9+/=\s]+$/i.test(s)) return 'data:image/png;base64,' + s.replace(/\s+/g, '');
+        return null;
+    }
+    if (Array.isArray(data)) {
+        for (const item of data) {
+            const found = nxFindMediaUrl(item);
+            if (found) return found;
+        }
+        return null;
+    }
+    if (typeof data === 'object') {
+        const keys = ['url','image','img','result','data','link','download','downloadUrl','file','output','buffer','base64','base64Image'];
+        for (const key of keys) {
+            if (Object.prototype.hasOwnProperty.call(data, key)) {
+                const found = nxFindMediaUrl(data[key]);
+                if (found) return found;
+            }
+        }
+        for (const key of Object.keys(data)) {
+            const found = nxFindMediaUrl(data[key]);
+            if (found) return found;
+        }
+    }
+    return null;
+}
+
+async function nxImageFromResponse(res) {
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('json')) {
+        const data = await res.json();
+        const link = nxFindMediaUrl(data);
+        if (link) return link;
+        throw new Error(data.message || data.error || 'Link gambar tidak ditemukan');
+    }
+    if (ct.includes('text') || ct.includes('html')) {
+        const text = await res.text();
+        try {
+            const link = nxFindMediaUrl(JSON.parse(text));
+            if (link) return link;
+        } catch {}
+        throw new Error('Response bukan gambar');
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size < 20) throw new Error('Gambar kosong');
+    if (blob.type && /json|text|html/i.test(blob.type)) {
+        const text = await blob.text();
+        try {
+            const link = nxFindMediaUrl(JSON.parse(text));
+            if (link) return link;
+        } catch {}
+        throw new Error('Response bukan gambar');
+    }
+    return URL.createObjectURL(blob);
+}
+
+async function nxFetchImageWithBackup(apiId, sources, options) {
+    const api = getApiById(apiId);
+    let lastError = null;
+    for (const source of sources) {
+        try {
+            const res = await window.NexoraFetch(source.url, options || {});
+            const img = await nxImageFromResponse(res);
+            if (api) setApiStatus(api, 'ok', 'Online via ' + source.name);
+            return { img, source };
+        } catch (e) {
+            lastError = e;
+        }
+    }
+    if (api) setApiStatus(api, 'err', 'API gagal, pakai fallback');
+    throw lastError || new Error('Semua API gagal');
+}
+
+async function nxPostImageFile(apiId, endpoints, file, options) {
+    const fields = ['file', 'image', 'image_file', 'img'];
+    const config = options || {};
+    const timeoutMs = Math.max(3000, Math.min(20000, Number(config.timeoutMs) || 10000));
+    const maxAttempts = Math.max(1, Math.min(endpoints.length * fields.length, Number(config.maxAttempts) || 8));
+    let attempts = 0;
+    let lastError = null;
+    for (const endpoint of endpoints) {
+        for (const field of fields) {
+            if (attempts >= maxAttempts) break;
+            attempts++;
+            try {
+                const form = new FormData();
+                form.append(field, file, file.name || 'image.png');
+                const res = await window.NexoraFetch(endpoint, {
+                    method: 'POST',
+                    body: form,
+                    nexoraTimeoutMs: timeoutMs,
+                    nexoraRetries: 0
+                });
+                const img = await nxImageFromResponse(res);
+                const api = getApiById(apiId);
+                if (api) setApiStatus(api, 'ok', 'Online via Upload');
+                return img;
+            } catch (e) {
+                lastError = e;
+            }
+        }
+        if (attempts >= maxAttempts) break;
+    }
+    const api = getApiById(apiId);
+    if (api) setApiStatus(api, 'err', 'API gagal, fallback lokal diperlukan');
+    throw lastError || new Error('Upload API gagal');
+}
+
+function nxImageEndpoints(type) {
+    const file = type === 'removebg' ? 'removebg.php' : 'enhancer.php';
+    const slug = type === 'removebg' ? 'removebg' : 'enhancer';
+    return [
+        'https://api-nanzz.my.id/docs/api/tools/image/' + file,
+        'https://api-nanzz.my.id/docs/api/image/' + file,
+        'https://api-nanzz.my.id/api/tools/image/' + slug,
+        'https://api-nanzz.my.id/api/image/' + slug
+    ];
+}
+
+function nxImageUrlSources(type, imageUrl) {
+    return nxImageEndpoints(type).map((endpoint, i) => ({
+        name: i === 0 ? 'Nanzz' : 'Backup ' + i,
+        url: endpoint + '?url=' + encodeURIComponent(imageUrl)
+    })).concat([{ name: 'Proxy Backup', url: nxProxyUrl(nxImageEndpoints(type)[0] + '?url=' + encodeURIComponent(imageUrl)) }]);
+}
+
+function nxNanzzMakerSources(kind, text) {
+    const encoded = encodeURIComponent(text);
+    const paths = [
+        'docs/api/maker/windows-quotes.php',
+        'docs/api/maker/windows-quotes',
+        'api/maker/windows-quotes',
+        'api/maker/windowsquotes',
+        'maker/windows-quotes'
+    ];
+    const base = 'https://api-nanzz.my.id/';
+    const sources = paths.map((path, i) => ({
+        name: i === 0 ? 'Nanzz' : 'Backup ' + i,
+        url: base + path + '?text=' + encoded
+    }));
+    sources.push({ name: 'Proxy Backup', url: nxProxyUrl(base + paths[0] + '?text=' + encoded) });
+    return sources;
+}
+
+
+// Remove Background V4 dipindahkan ke assets/js/features/remove-background-v4.js.
+
+function nxCanvasToUrl(canvas) {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+            if (!blob) reject(new Error('Gagal membuat gambar'));
+            else resolve(URL.createObjectURL(blob));
+        }, 'image/png', 0.96);
+    });
+}
+
+function nxRenderImageResult(target, imgUrl, filename, note) {
+    target.innerHTML = `
+        <div class="result-box">
+            ${note ? `<div class="api-backup-note">${note}</div>` : ''}
+            <img src="${nxEscape(imgUrl)}" style="width:100%;border-radius:12px;margin-bottom:12px;background:#12051f;">
+            <a href="${nxEscape(imgUrl)}" download="${nxEscape(filename)}" style="text-decoration:none;">
+                <button class="v-btn" style="background:rgba(168,85,247,0.12);"><i class="fas fa-download"></i> Download</button>
+            </a>
+        </div>
+    `;
+}
+
+function nxWrapText(ctx, text, x, y, maxWidth, lineHeight) {
+    const words = String(text || '').split(/\s+/);
+    let line = '', lines = [];
+    words.forEach(word => {
+        const test = line ? line + ' ' + word : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+            lines.push(line);
+            line = word;
+        } else line = test;
+    });
+    if (line) lines.push(line);
+    lines.forEach((l, i) => ctx.fillText(l, x, y + i * lineHeight));
+    return lines.length * lineHeight;
+}
+
+async function nxCanvasWindowsQuote(text) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1100;
+    canvas.height = 620;
+    const ctx = canvas.getContext('2d');
+    const grd = ctx.createLinearGradient(0,0,1100,620);
+    grd.addColorStop(0,'#050816');
+    grd.addColorStop(1,'#172554');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0,0,1100,620);
+    ctx.fillStyle = 'rgba(96,165,250,.16)';
+    for (let i = 0; i < 22; i++) ctx.fillRect(i * 55, 0, 1, 620);
+    for (let i = 0; i < 13; i++) ctx.fillRect(0, i * 55, 1100, 1);
+    ctx.fillStyle = 'rgba(15,23,42,.88)';
+    ctx.strokeStyle = 'rgba(147,197,253,.45)';
+    ctx.lineWidth = 2;
+    nxRoundRect(ctx, 145, 145, 810, 330, 30);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#60a5fa';
+    ctx.fillRect(200, 205, 56, 56); ctx.fillRect(264, 205, 56, 56); ctx.fillRect(200, 269, 56, 56); ctx.fillRect(264, 269, 56, 56);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = '800 42px Inter, Arial';
+    ctx.fillText('Windows Quotes', 365, 220);
+    ctx.fillStyle = '#bfdbfe';
+    ctx.font = '700 34px Inter, Arial';
+    nxWrapText(ctx, text, 365, 285, 510, 46);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '700 22px Inter, Arial';
+    ctx.fillText('NEXORA TOOLS', 365, 410);
+    return nxCanvasToUrl(canvas);
+}
+
+async function nxCanvasTanyaUstadz(text) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1080;
+    const ctx = canvas.getContext('2d');
+    const grd = ctx.createLinearGradient(0,0,1080,1080);
+    grd.addColorStop(0,'#052e16');
+    grd.addColorStop(1,'#0f172a');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0,0,1080,1080);
+    ctx.fillStyle = 'rgba(34,197,94,.12)';
+    for (let r = 70; r < 650; r += 70) {
+        ctx.beginPath(); ctx.arc(540, 540, r, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(34,197,94,.11)'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(15,23,42,.78)';
+    ctx.strokeStyle = 'rgba(74,222,128,.35)';
+    ctx.lineWidth = 3;
+    nxRoundRect(ctx, 95, 115, 890, 810, 42);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath(); ctx.arc(540, 290, 98, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#052e16';
+    ctx.font = '900 72px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('?', 540, 318);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#bbf7d0';
+    ctx.font = '900 46px Inter, Arial';
+    ctx.fillText('TANYA USTADZ', 250, 455);
+    ctx.fillStyle = '#f0fdf4';
+    ctx.font = '800 42px Inter, Arial';
+    nxWrapText(ctx, text, 180, 535, 720, 58);
+    ctx.fillStyle = '#86efac';
+    ctx.font = '800 24px Inter, Arial';
+    ctx.fillText('meme generator', 180, 835);
+    return nxCanvasToUrl(canvas);
+}
+
+const DOWNLOAD_HISTORY_KEY = 'nexora_download_history_v1';
+let downloadHistoryFilter = 'all';
+
+function readDownloadHistory() {
+    try {
+        const data = JSON.parse(localStorage.getItem(DOWNLOAD_HISTORY_KEY) || '[]');
+        return Array.isArray(data) ? data.map((item, index) => ({
+            ...item,
+            id: item.id || ((item.time || index) + '_' + (item.filename || 'download'))
+        })) : [];
+    } catch {
+        return [];
+    }
+}
+
+function writeDownloadHistory(list) {
+    try {
+        localStorage.setItem(DOWNLOAD_HISTORY_KEY, JSON.stringify(list.slice(0, 30)));
+    } catch {}
+}
+
+function addDownloadHistory(item) {
+    const now = Date.now();
+    const list = readDownloadHistory().filter(x => !(x.url === item.url && x.filename === item.filename));
+    list.unshift({
+        id: item.id || (now + '_' + Math.random().toString(36).slice(2, 8)),
+        tool: item.tool || 'Downloader',
+        type: String(item.type || 'File').toUpperCase(),
+        title: item.title || item.filename || 'Download',
+        filename: item.filename || 'download',
+        url: item.url || '',
+        time: now
+    });
+    writeDownloadHistory(list);
+    renderDownloadHistory();
+}
+
+function renderDownloadHistory() {
+    const host = document.getElementById('downloadHistoryList');
+    if (!host) return;
+    const list = readDownloadHistory();
+    const count = document.getElementById('downloadHistoryCount');
+    if (count) count.textContent = list.length > 99 ? '99+' : list.length;
+    const filtered = downloadHistoryFilter === 'all'
+        ? list
+        : list.filter(item => String(item.type || '').toUpperCase() === downloadHistoryFilter);
+    document.querySelectorAll('[data-history-filter]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.historyFilter === downloadHistoryFilter);
+    });
+    if (!filtered.length) {
+        host.innerHTML = `<div class="history-empty">${list.length ? 'Tidak ada history untuk filter ini.' : 'Belum ada riwayat. Download berhasil dari Terabox, Instagram, atau TikTok akan muncul di sini.'}</div>`;
+        return;
+    }
+    host.innerHTML = filtered.slice(0, 12).map(item => {
+        const time = new Date(item.time || Date.now()).toLocaleString('id-ID', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' });
+        const type = String(item.type || 'File').toUpperCase();
+        const typeClass = type.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const icon = type === 'MP3' ? 'fa-music' : (type === 'MP4' ? 'fa-video' : (type === 'JPG' || type === 'PNG' || type === 'WEBP' ? 'fa-image' : 'fa-file-arrow-down'));
+        const file = item.filename || 'download';
+        const actions = item.url
+            ? `<button type="button" data-history-open="${nxEscape(item.url || '')}"><i class="fas fa-up-right-from-square"></i> Buka</button><button type="button" data-history-copy="${nxEscape(item.url || '')}"><i class="fas fa-copy"></i> Copy</button>`
+            : `<button type="button" disabled><i class="fas fa-file"></i> Local</button><button type="button" disabled><i class="fas fa-copy"></i> Copy</button>`;
+        return `<div class="history-item">
+            <div class="history-icon ${nxEscape(typeClass)}"><i class="fas ${icon}"></i></div>
+            <div class="history-info">
+                <div class="history-title">${nxEscape(item.title || item.filename || 'Download')}</div>
+                <div class="history-meta"><span class="history-badge">${nxEscape(type)}</span><span>${nxEscape(item.tool || 'Downloader')}</span><span class="history-file">${nxEscape(file)}</span></div>
+                <div class="history-time">${time}</div>
+            </div>
+            <div class="history-actions">
+                ${actions}
+                <button class="danger" type="button" data-history-delete="${nxEscape(item.id || '')}"><i class="fas fa-trash"></i> Hapus</button>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function initDownloadHistory() {
+    renderDownloadHistory();
+    const clear = document.getElementById('clearDownloadHistory');
+    if (clear) clear.onclick = () => {
+        localStorage.removeItem(DOWNLOAD_HISTORY_KEY);
+        renderDownloadHistory();
+    };
+    document.querySelectorAll('[data-history-filter]').forEach(btn => {
+        btn.onclick = () => {
+            downloadHistoryFilter = btn.dataset.historyFilter || 'all';
+            renderDownloadHistory();
+        };
+    });
+}
+
+function recordDownload(tool, type, url, filename, title) {
+    addDownloadHistory({ tool, type, url, filename, title });
+}
+
+document.addEventListener('click', function(e) {
+    const deleteBtn = e.target.closest('[data-history-delete]');
+    if (deleteBtn) {
+        const id = deleteBtn.getAttribute('data-history-delete');
+        writeDownloadHistory(readDownloadHistory().filter(item => item.id !== id));
+        renderDownloadHistory();
+        return;
+    }
+    const openBtn = e.target.closest('[data-history-open]');
+    if (openBtn) {
+        const url = openBtn.getAttribute('data-history-open');
+        if (url) window.open(url, '_blank');
+        return;
+    }
+    const copyBtn = e.target.closest('[data-history-copy]');
+    if (copyBtn) {
+        const url = copyBtn.getAttribute('data-history-copy');
+        if (url) navigator.clipboard.writeText(url).then(() => {
+            const before = copyBtn.innerHTML;
+            copyBtn.innerHTML = '<i class="fas fa-check"></i> OK';
+            setTimeout(() => copyBtn.innerHTML = before, 1200);
+        });
+    }
+});
+
+document.addEventListener('click', function(e) {
+    const link = e.target.closest('a[download]');
+    if (!link) return;
+    if (link.dataset.historyRecorded === '1') return;
+    const filename = link.getAttribute('download') || 'download';
+    const ext = (filename.split('.').pop() || 'File').toUpperCase();
+    recordDownload('Download', ext, link.href || '', filename, filename);
+});
+
+
+function nxCloneToolCatalog(source) {
+    const categories = ['downloader', 'maker', 'tools', 'vault', 'external'];
+    const catalog = {};
+
+    for (const category of categories) {
+        const items = Array.isArray(source && source[category]) ? source[category] : [];
+        catalog[category] = items.map(item => ({
+            id: String(item.id || '').trim().toLowerCase(),
+            icon: item.icon || 'fa-solid fa-cube',
+            name: item.name || item.id || 'Tool',
+            desc: item.description || item.desc || '',
+            badge: item.badge || '',
+            link: item.link || '',
+            accessLevel: item.accessLevel || 'free',
+            isActive: item.isActive !== false && item.is_active !== false,
+            metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : {},
+            runtime: item.runtime || {},
+            health: item.health || null,
+            aliases: Array.isArray(item.aliases) ? item.aliases.slice() : []
+        })).filter(item => item.id);
+    }
+
+    return catalog;
+}
+
+if (!window.NexoraConfig || !window.NexoraConfig.tools) {
+    throw new Error('Konfigurasi Nexora tidak tersedia. Pastikan assets/config.js dimuat sebelum app.js.');
+}
+
+let toolsData = nxCloneToolCatalog(window.NexoraConfig.tools);
+
+const PUBLIC_TOOL_ICONS = Object.freeze(Object.fromEntries(
+    Object.values(toolsData).flat().map(item => [item.id, item.icon])
+));
+
+function collectAllTools() {
+    const avatarStudio = toolsData.maker.find(item => item.id === 'avatarstudio');
+    const htmlVideo = toolsData.maker.find(item => item.id === 'htmlvideo');
+    const svgAnimation = toolsData.tools.find(item => item.id === 'svganimation');
+    const rows = [
+        toolsData.tools.find(item => item.id === 'comicreader'),
+        avatarStudio,
+        htmlVideo,
+        svgAnimation,
+        ...toolsData.downloader,
+        ...toolsData.maker.filter(item => item.id !== 'avatarstudio' && item.id !== 'htmlvideo'),
+        ...toolsData.tools.filter(item => item.id !== 'comicreader' && item.id !== 'svganimation'),
+        ...toolsData.vault,
+        ...toolsData.external
+    ].filter(Boolean);
+    if (!rows.some(item => Number.isFinite(Number(item && item.sortOrder)))) return rows;
+    return rows.map((item, index) => ({ item, index }))
+        .sort((left, right) => {
+            const pinned = item => item && item.id === 'comicreader' ? 0 : (item && item.id === 'avatarstudio' ? 1 : (item && item.id === 'htmlvideo' ? 2 : (item && item.id === 'svganimation' ? 3 : 4)));
+            const leftPinned = pinned(left.item);
+            const rightPinned = pinned(right.item);
+            if (leftPinned !== rightPinned) return leftPinned - rightPinned;
+            const a = Number(left.item && left.item.sortOrder);
+            const b = Number(right.item && right.item.sortOrder);
+            const aValid = Number.isFinite(a);
+            const bValid = Number.isFinite(b);
+            if (aValid && bValid && a !== b) return a - b;
+            if (aValid !== bValid) return aValid ? -1 : 1;
+            return left.index - right.index;
+        })
+        .map(entry => entry.item);
+}
+
+let allTools = collectAllTools();
+
+const ALL_PAGE_SIZE = Math.max(6, Number(window.NexoraConfig.ui.catalogPageSize) || 12);
+const catalogGrids = {
+    all: 'allGrid',
+    downloader: 'downloaderGrid',
+    maker: 'makerGrid',
+    tools: 'toolsGrid',
+    vault: 'vaultGrid',
+    external: 'externalGrid'
+};
+let activeCatalogTab = 'all';
+let allVisibleCount = ALL_PAGE_SIZE;
+let allRenderedCount = 0;
+let allLoadPending = false;
+
+function toolCardMarkup(item, isExternal = false, category = '') {
+    const escapeToolHtml = value => String(value ?? '').replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
+    const safeId = escapeToolHtml(item.id);
+    const accessLevel = item.id === 'documentai' ? 'free' : (item.accessLevel === 'vvip' ? 'vvip' : 'free');
+    const safeIcon = escapeToolHtml(PUBLIC_TOOL_ICONS[item.id] || item.icon || 'fa-solid fa-cube');
+    const safeLink = encodeURIComponent(String(item.link || '#')).replace(/'/g, '%27');
+    const openAttr = item.link ?
+        `onclick="window.open(decodeURIComponent('${safeLink}'),'_blank','noopener,noreferrer')"` :
+        'data-nx-open-tool="true"';
+    const safeCategory = escapeToolHtml(category || (isExternal ? 'external' : 'tools'));
+    const format = isExternal ? 'LINK' : (category === 'downloader' ? 'MEDIA' : category === 'maker' ? 'CREATE' : category === 'vault' ? 'VAULT' : 'UTILITY');
+    return `
+        <div class="tools-card" data-tool-id="${safeId}" data-access-level="${accessLevel}" data-nx-category="${safeCategory}" data-nx-format="${format}" role="button" tabindex="0" aria-label="Buka ${escapeToolHtml(item.name)}" ${openAttr}>
+            <div class="nx-card-top"><div class="icon"><i class="${safeIcon}"></i></div>${accessLevel === 'vvip' ? '<span class="badge nx-vvip-badge"><i class="fas fa-crown"></i> VVIP</span>' : item.badge ? `<span class="badge">${escapeToolHtml(item.badge)}</span>` : ''}</div>
+            <div class="nx-card-copy"><h4>${escapeToolHtml(item.name)}</h4><p>${escapeToolHtml(item.desc)}</p></div>
+            <div class="nx-card-footer"><span class="nx-card-readiness" data-nx-status-slot="true"></span><span class="nx-card-format">${format}</span><div class="arrow"><i class="fas fa-arrow-right"></i></div></div>
+        </div>
+    `;
+}
+
+function renderGrid(containerId, items, isExternal = false, options = {}) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const template = document.createElement('template');
+    const category = options.category || (isExternal ? 'external' : containerId.replace(/Grid$/i, '').toLowerCase());
+    template.innerHTML = items.map(item => toolCardMarkup(item, isExternal, category === 'all' ? (() => {
+        const match = Object.entries(toolsData).find(([, rows]) => Array.isArray(rows) && rows.includes(item));
+        return match ? match[0] : 'tools';
+    })() : category)).join('');
+    const fragment = template.content.cloneNode(true);
+    if (options.append) {
+        container.appendChild(fragment);
+    } else {
+        container.replaceChildren(fragment);
+    }
+    container.setAttribute('aria-busy', 'false');
+}
+
+function rebuildAllTools() {
+    allTools = collectAllTools();
+    allRenderedCount = 0;
+}
+
+function normalizeCatalogToolId(value) {
+    return String(value == null ? '' : value).trim().toLowerCase();
+}
+
+function catalogHasTool(toolId) {
+    const targetId = normalizeCatalogToolId(toolId);
+    if (!targetId) return false;
+    return Object.values(toolsData).some(items =>
+        Array.isArray(items) && items.some(item => normalizeCatalogToolId(item && item.id) === targetId)
+    );
+}
+
+function catalogListTools() {
+    return Object.entries(toolsData).flatMap(([category, items]) =>
+        (Array.isArray(items) ? items : []).map(item => ({ ...item, category }))
+    );
+}
+
+window.NexoraToolCatalog = Object.freeze({
+    version: window.NexoraConfig.version,
+    has: catalogHasTool,
+    list: catalogListTools
+});
+window.dispatchEvent(new CustomEvent('nexora:tool-catalog-ready'));
+
+function removeAllLoadMore() {
+    const current = document.getElementById('nxAllToolsMore');
+    if (current) current.remove();
+}
+
+function loadMoreAllTools() {
+    if (allLoadPending || allVisibleCount >= allTools.length) return;
+    allLoadPending = true;
+    const commit = () => {
+        try {
+            if (allVisibleCount >= allTools.length) return;
+            allVisibleCount = Math.min(allTools.length, allVisibleCount + ALL_PAGE_SIZE);
+            renderAllToolsGrid(false);
+        } finally {
+            allLoadPending = false;
+        }
+    };
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(commit);
+    else setTimeout(commit, 0);
+}
+
+function ensureAllLoadMore() {
+    const grid = document.getElementById('allGrid');
+    if (!grid) return;
+    let button = document.getElementById('nxAllToolsMore');
+    const remaining = Math.max(0, allTools.length - allVisibleCount);
+    if (!remaining) {
+        removeAllLoadMore();
+        return;
+    }
+    if (!button) {
+        button = document.createElement('button');
+        button.id = 'nxAllToolsMore';
+        button.type = 'button';
+        button.className = 'nx-all-tools-more';
+        button.setAttribute('aria-controls', 'allGrid');
+        button.addEventListener('click', loadMoreAllTools);
+        grid.insertAdjacentElement('afterend', button);
+    }
+    const nextCount = Math.min(ALL_PAGE_SIZE, remaining);
+    button.innerHTML = `<i class="fas fa-plus"></i><span>Tampilkan ${nextCount} tool lagi</span><small>${allVisibleCount}/${allTools.length}</small>`;
+    button.setAttribute('aria-label', `Tampilkan ${nextCount} tool lagi`);
+}
+
+function renderAllToolsGrid(reset = false) {
+    if (reset) {
+        allVisibleCount = Math.min(ALL_PAGE_SIZE, allTools.length);
+        allRenderedCount = 0;
+    }
+    const visible = allTools.slice(0, allVisibleCount);
+    const appendOnly = !reset && allRenderedCount > 0 && visible.length >= allRenderedCount;
+    const nextItems = appendOnly ? visible.slice(allRenderedCount) : visible;
+    renderGrid('allGrid', nextItems, false, { append: appendOnly, category: 'all' });
+    allRenderedCount = visible.length;
+    ensureAllLoadMore();
+    document.dispatchEvent(new CustomEvent('nexora:tools-rendered', {
+        detail: { count: visible.length, total: allTools.length, tab: 'all', progressive: true }
+    }));
+}
+
+function clearInactiveGrids(activeTab) {
+    Object.entries(catalogGrids).forEach(([tab, gridId]) => {
+        if (tab === activeTab) return;
+        const grid = document.getElementById(gridId);
+        if (grid && grid.childElementCount) grid.replaceChildren();
+    });
+}
+
+function renderActiveTab(target, reset = false) {
+    activeCatalogTab = Object.hasOwn(catalogGrids, target) ? target : 'all';
+    clearInactiveGrids(activeCatalogTab);
+
+    if (activeCatalogTab === 'all') {
+        renderAllToolsGrid(reset);
+        return;
+    }
+
+    removeAllLoadMore();
+    const rows = Array.isArray(toolsData[activeCatalogTab]) ? toolsData[activeCatalogTab] : [];
+    renderGrid(catalogGrids[activeCatalogTab], rows, activeCatalogTab === 'external');
+    document.dispatchEvent(new CustomEvent('nexora:tools-rendered', {
+        detail: { count: rows.length, total: rows.length, tab: activeCatalogTab, progressive: false }
+    }));
+}
+
+async function applyDatabaseToolConfiguration() {
+    try {
+        const response = await window.NexoraFetch('/api/database?resource=tools', {
+            method: 'GET',
+            cache: 'default',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+            nexoraTimeoutMs: 6500,
+            nexoraRetries: 0,
+            nexoraSilentNetworkError: true
+        });
+        if (!response.ok) return false;
+        const payload = await response.json();
+        const rows = Array.isArray(payload.data) ? payload.data : [];
+        if (!rows.length) return false;
+
+        const allowedCategories = new Set(['downloader', 'maker', 'tools', 'vault', 'external']);
+        const baseById = new Map();
+        for (const [category, items] of Object.entries(toolsData)) {
+            for (const item of items) baseById.set(item.id, { ...item, category });
+        }
+        const nextTools = { downloader: [], maker: [], tools: [], vault: [], external: [] };
+        // The source catalogue is authoritative for bundled tools. Replacing it
+        // wholesale with database rows made new releases silently lose tools
+  // whenever Supabase lags behind the local catalog.
+        const databaseById = new Map(rows.map(row => [String(row.id || ''), row]));
+        let bundledOrder = 0;
+        const frontendOnlyToolIds = new Set(['avatarstudio']);
+        for (const base of baseById.values()) {
+            const row = frontendOnlyToolIds.has(base.id) ? null : (databaseById.get(base.id) || null);
+            databaseById.delete(base.id);
+            if (row?.is_active === false) continue;
+            const category = allowedCategories.has(row?.category) ? row.category : base.category;
+            nextTools[category].push({
+                ...base,
+                category,
+                id: base.id,
+                name: base.name,
+                desc: row?.description || base.desc || '',
+                badge: row?.badge || base.badge || '',
+                icon: PUBLIC_TOOL_ICONS[base.id] || row?.icon || base.icon || 'fa-solid fa-arrow-up-right-from-square',
+                link: row?.external_url || base.link,
+                sortOrder: Number.isFinite(Number(row?.sort_order)) ? Number(row.sort_order) : bundledOrder,
+                custom: false,
+                isActive: true,
+                metadata: row?.metadata && typeof row.metadata === 'object' ? row.metadata : (base.metadata || {}),
+                accessLevel: row ? (row.access_level === 'vvip' ? 'vvip' : 'free') : (base.accessLevel === 'vvip' ? 'vvip' : 'free')
+            });
+            bundledOrder += 1;
+        }
+
+        // Database-only rows are allowed for external tools, but never create a
+        // dead internal card without a bundled implementation.
+        for (const row of databaseById.values()) {
+            if (!row || row.is_active === false || !row.external_url) continue;
+            const id = String(row.id || '').trim();
+            if (!id) continue;
+            const category = allowedCategories.has(row.category) ? row.category : 'external';
+            nextTools[category].push({
+                category,
+                id,
+                name: row.name || id,
+                desc: row.description || '',
+                badge: row.badge || '',
+                icon: row.icon || 'fa-solid fa-arrow-up-right-from-square',
+                link: row.external_url,
+                sortOrder: Number.isFinite(Number(row.sort_order)) ? Number(row.sort_order) : 999,
+                custom: true,
+                isActive: true,
+                metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+                accessLevel: row.access_level === 'vvip' ? 'vvip' : 'free'
+            });
+        }
+        for (const category of Object.keys(nextTools)) {
+            nextTools[category].sort((left, right) => (left.sortOrder - right.sortOrder) || left.name.localeCompare(right.name, 'id'));
+        }
+        toolsData = nextTools;
+        rebuildAllTools();
+        window.dispatchEvent(new CustomEvent('nexora:tool-catalog-updated', {
+            detail: { source: 'public-database', count: catalogListTools().length }
+        }));
+        return true;
+    } catch (error) {
+        console.warn('[Nexora tools] Konfigurasi database tidak tersedia:', error && error.message ? error.message : error);
+        return false;
+    }
+}
+
+function renderAll() {
+    renderActiveTab(activeCatalogTab, true);
+}
+
+const catalogNavigation = document.getElementById('navTabs');
+if (catalogNavigation) {
+    catalogNavigation.addEventListener('click', event => {
+        const tab = event.target.closest('.nav-tab');
+        if (!tab || !catalogNavigation.contains(tab)) return;
+        const target = tab.dataset.tab;
+        if (!target) return;
+        document.dispatchEvent(new CustomEvent('nexora:navigation-before', { detail: { tab: target } }));
+        document.querySelectorAll('.nav-tab').forEach(item => item.classList.toggle('active', item === tab));
+        document.querySelectorAll('.tab-content').forEach(panel => panel.classList.toggle('active', panel.id === 'tab-' + target));
+        renderActiveTab(target, true);
+        document.dispatchEvent(new CustomEvent('nexora:navigation-changed', { detail: { tab: target } }));
+    });
+}
+
+document.addEventListener('click', event => {
+    const card = event.target && event.target.closest
+        ? event.target.closest('.tools-card[data-tool-id][data-nx-open-tool="true"]')
+        : null;
+    if (!card) return;
+    const toolId = String(card.dataset.toolId || '').trim().toLowerCase();
+    if (!toolId || !window.NexoraTools || typeof window.NexoraTools.open !== 'function') return;
+    event.preventDefault();
+    window.NexoraTools.open(toolId, { event, card });
+});
+
+// Kartu memakai elemen div agar layout lama tetap kompatibel. Jadikan seluruh
+// kartu benar-benar dapat dibuka dengan keyboard, bukan hanya terlihat seperti tombol.
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const card = event.target && event.target.closest ? event.target.closest('.tools-card[data-tool-id]') : null;
+    if (!card) return;
+    event.preventDefault();
+    card.click();
+});
+
+async function openAnimeGallery() {
+    if (!(await window.NexoraAccount?.ensureAccess?.("animegallery"))) return false;
+    window.location.assign('/anime-gallery');
+    return false;
+}
+
+function nxOpenBaseTool(toolId) {
+    if (!window.NexoraAccount?.guard?.(toolId)) return false;
+    const viewer = document.getElementById('toolViewer');
+    const body = document.getElementById('toolViewerBody');
+    viewer.classList.add('active');
+    document.body.classList.add('nx-tool-room-open');
+    document.dispatchEvent(new CustomEvent('nexora:tool-room-open', { detail: { toolId } }));
+    document.body.style.overflow = 'hidden';
+
+    let tool = null;
+    for (let cat of ['downloader', 'maker', 'tools', 'vault', 'external']) {
+        const found = toolsData[cat].find(t => t.id === toolId);
+        if (found) { tool = found; break; }
+    }
+    if (!tool) { closeTool(); return; }
+
+    switch (toolId) {
+        case 'worldclassics': renderWorldClassics(body); break;
+        case 'motioncontrol': renderMotionControl(body); break;
+        case 'multiai': renderMultiAi(body); break;
+        case 'sertifikat': renderSertifikatTololSource(body); break;
+        case 'avatarstudio': window.openAvatarStudio && window.openAvatarStudio(); return;
+
+        case 'ektp': renderEktp(body); break;
+        case 'fakelobby': renderFakeLobby(body); break;
+        case 'winquotes': renderWinquotes2(body); break;
+        case 'nokiamsg': renderNokiaMsg(body); break;
+        case 'getcode': window.openGetcode && window.openGetcode(); closeTool(); return;
+        case 'virusscan': renderVirusScan(body); break;
+        case 'cryptomarket': renderCryptoMarket(body); break;
+        case 'webintel': renderWebIntelligence(body); break;
+        case 'socialdownloader': renderSocialDownloader(body); break;
+        case 'safelinku': renderSafelinkuBypass(body); break;
+        case 'ipintel': renderIpIntelligence(body); break;
+        case 'bmkg': renderBmkgIndonesia(body); break;
+        case 'spaceexplorer': renderSpaceExplorer(body); break;
+        case 'ocrintel': renderOcrIntelligence(body); break;
+        case 'documentai': renderDocumentAi(body); break;
+        case 'autopdf': renderTextToPdf(body); break;
+        case 'pdflab': renderPdfLab(body); break;
+        case 'nexoraautocut': renderNexoraAutoCut(body); break;
+        case 'svganimation': renderSvgAnimationAlight(body); break;
+        case 'svgalight': renderSvgAlight(body); break;
+        case 'alightpremium': renderAlightPremium(body); break;
+        case 'imagevectorizer': renderImageVectorizer(body); break;
+        case 'smartcutout': renderNexoraSmartCutout(body); break;
+        case 'text2d': renderNexoraText2D(body); break;
+        case 'text3d': renderNexoraText3D(body); break;
+        case 'textfxanimation': renderNexoraTextFxAnimation(body); break;
+        case 'textvector': renderNexoraTextVector(body); break;
+        case 'trimpath': renderNexoraTrimpath(body); break;
+        case 'logoanimate': renderNexoraLogoAnimate(body); break;
+        case 'promptgenerate': renderPromptGenerator(body); break;
+        case 'aiimage': renderPuterImage(body); break;
+        case 'aivideo': renderPuterVideo(body); break;
+        case 'genmail': renderGenMail(body); break;
+        case 'fotolink': renderPhotoToLink(body); break;
+        case 'danbooru': renderDanbooruSearch(body); break;
+        case 'animegallery': openAnimeGallery(); return;
+        case 'animetoreal': renderAnimeToReal(body); break;
+        case 'aisong': renderAiSong(body); break;
+        case 'elevenlabs': renderElevenLabsStudio(body); break;
+        case 'fakeovo': renderFakeOvo(body); break;
+        case 'quotegenerator': renderQuoteGenerator(body); break;
+        case 'carifakta': renderCariFakta(body); break;
+        case 'fftools': renderFfTools(body); break;
+                case 'mltools': renderMlTools(body); break;
+        case 'saranide': closeTool(); window.openNexoraReportRoom && window.openNexoraReportRoom(); return;
+        case 'pwgen': renderPwgen(body); break;
+        case 'morse': renderMorse(body); break;
+        case 'removebg': window.renderRemovebg(body); break;
+        case 'enhancer': renderHd4Enhancer(body); break;
+        case 'ttquote': renderTiktokQuote(body); break;
+        case 'qrgen': renderQrGenerator(body); break;
+        case 'webencryption': renderWebEncryption(body); break;
+        default: closeTool();
+    }
+    mountToolApiStatus(body, toolId);
+}
+
+const NexoraTools = (() => {
+    const middleware = [];
+    let registrationOrder = 0;
+
+    function use(handler, priority = 0) {
+        if (typeof handler !== 'function') throw new TypeError('NexoraTools.use membutuhkan function.');
+        const entry = {
+            handler,
+            priority: Number(priority) || 0,
+            order: registrationOrder++
+        };
+        middleware.push(entry);
+        middleware.sort((left, right) => (right.priority - left.priority) || (left.order - right.order));
+        return function unregisterToolMiddleware() {
+            const index = middleware.indexOf(entry);
+            if (index !== -1) middleware.splice(index, 1);
+        };
+    }
+
+    function open(toolId, context = {}) {
+        const id = String(toolId || '').trim().toLowerCase();
+        if (!id) return false;
+        const stack = middleware.slice();
+        let cursor = -1;
+
+        function dispatch(index) {
+            if (index <= cursor) throw new Error('NexoraTools middleware next() dipanggil lebih dari sekali.');
+            cursor = index;
+            const entry = stack[index];
+            if (!entry) return nxOpenBaseTool(id);
+            return entry.handler(id, context || {}, () => dispatch(index + 1));
+        }
+
+        return dispatch(0);
+    }
+
+    return Object.freeze({ open, use });
+})();
+
+Object.defineProperty(window, 'NexoraTools', {
+    value: NexoraTools,
+    writable: false,
+    configurable: false,
+    enumerable: false
+});
+window.dispatchEvent(new CustomEvent('nexora:tool-dispatcher-ready'));
+
+function closeTool() {
+    const viewer =
+      document.getElementById(
+        'toolViewer'
+      );
+
+    if(viewer){
+      viewer.classList.remove('active');
+    }
+
+    document.body.classList.remove('nx-tool-room-open');
+
+    const body =
+      document.getElementById(
+        'toolViewerBody'
+      );
+
+    if(body){
+      if(typeof body.__nxCleanup === 'function') body.__nxCleanup();
+      body.innerHTML = '';
+    }
+
+    document.body.style.overflow =
+      'auto';
+}
+
+document.getElementById('toolViewer').addEventListener('click', function(e) {
+    if (e.target === this) closeTool();
+});
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') closeTool();
+});
+
+function nxEscape(v) {
+    return String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+
+function nxRoundRect(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+}
+
+function nxWrapLines(ctx, text, maxWidth, maxLines) {
+    const words = String(text || '').split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    words.forEach(word => {
+        const test = line ? line + ' ' + word : word;
+        if (ctx.measureText(test).width > maxWidth && line) {
+            lines.push(line);
+            line = word;
+        } else {
+            line = test;
+        }
+    });
+    if (line) lines.push(line);
+    if (maxLines && lines.length > maxLines) {
+        const clipped = lines.slice(0, maxLines);
+        clipped[maxLines - 1] = clipped[maxLines - 1].replace(/\s+$/, '') + '...';
+        return clipped;
+    }
+    return lines.length ? lines : [''];
+}
+
+function nxDrawWrapped(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
+    const lines = nxWrapLines(ctx, text, maxWidth, maxLines);
+    lines.forEach((line, i) => ctx.fillText(line, x, y + i * lineHeight));
+    return y + lines.length * lineHeight;
+}
+
+function nxCanvasDownload(canvas, filename) {
+    recordDownload('Maker', 'PNG', '', filename, filename || 'Canvas PNG');
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = filename;
+    a.dataset.historyRecorded = '1';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+}
+
+function nxTriggerDownload(url, filename, markHistory, openInNewTab) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    if (openInNewTab) {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+    }
+    if (markHistory) a.dataset.historyRecorded = '1';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { try { a.remove(); } catch (_) {} }, 1000);
+}
+
+async function nxDownloadUrl(url, filename, meta) {
+    const cleanName = filename || 'download';
+    const type = cleanName.split('.').pop().toUpperCase();
+    const tool = (meta && meta.tool) || 'Tools';
+    const declaredType = String((meta && meta.type) || type || 'FILE').toUpperCase();
+    recordDownload(tool, declaredType, url, cleanName, (meta && meta.title) || cleanName);
+    nxTriggerDownload(url, cleanName, true, true);
+    return true;
+}
+
+function nxShowCanvas(targetId, canvas, filename) {
+    const target = document.getElementById(targetId);
+    const img = canvas.toDataURL('image/png');
+    target.innerHTML = `
+        <div class="result-box">
+            <img src="${img}" alt="preview" style="width:100%;border-radius:12px;">
+            <button class="v-btn" id="${targetId}Dl" style="margin-top:12px;background:rgba(168,85,247,0.12);"><i class="fas fa-download"></i> Download PNG</button>
+        </div>
+    `;
+    document.getElementById(targetId + 'Dl').onclick = () => nxCanvasDownload(canvas, filename);
+}
+
+function nxHexClean(value, fallback) {
+    const clean = String(value || '').replace('#', '').trim();
+    return /^[0-9a-f]{6}$/i.test(clean) ? clean : fallback;
+}
+
+function nxLoadLocalImage(file) {
+    return new Promise((resolve, reject) => {
+        if (!file) return resolve(null);
+        const img = new Image();
+        const objectUrl = URL.createObjectURL(file);
+        img.onload = () => { URL.revokeObjectURL(objectUrl); resolve(img); };
+        img.onerror = (error) => { URL.revokeObjectURL(objectUrl); reject(error); };
+        img.src = objectUrl;
+    });
+}
+
+function renderEktp(body) {
+    body.innerHTML = `
+        <h2><i class="fas fa-id-card"></i> E-KTP Generator</h2>
+        <p class="nx-note"><i class="fas fa-triangle-exclamation"></i> Mode demo/parodi. Data bawaan memakai contoh palsu dan hasil diberi watermark, bukan dokumen resmi.</p>
+        <div class="nx-form-grid">
+            <div class="nx-field"><label>Provinsi</label><input type="text" id="ektpProv" class="v-input" placeholder="PROVINSI DEMO" value="PROVINSI DEMO"></div>
+            <div class="nx-field"><label>Kab/Kota</label><input type="text" id="ektpKota" class="v-input" placeholder="KOTA DEMO" value="KOTA DEMO"></div>
+            <div class="nx-field nx-span-2"><label>NIK Dummy</label><input type="text" id="ektpNik" class="v-input" placeholder="0000000000000000" value="0000000000000000"></div>
+            <div class="nx-field"><label>Nama Dummy</label><input type="text" id="ektpNama" class="v-input" placeholder="NAMA CONTOH" value="NAMA CONTOH"></div>
+            <div class="nx-field"><label>Tempat/Tgl Lahir</label><input type="text" id="ektpTtl" class="v-input" placeholder="KOTA CONTOH, 01-01-2000" value="KOTA CONTOH, 01-01-2000"></div>
+            <div class="nx-field"><label>Jenis Kelamin</label><input type="text" id="ektpJk" class="v-input" placeholder="LAKI-LAKI" value="LAKI-LAKI"></div>
+            <div class="nx-field"><label>Gol. Darah</label><input type="text" id="ektpGol" class="v-input" placeholder="-" value="-"></div>
+            <div class="nx-field nx-span-2"><label>Alamat Dummy</label><input type="text" id="ektpAlamat" class="v-input" placeholder="JL. CONTOH NO. 01" value="JL. CONTOH NO. 01"></div>
+            <div class="nx-field"><label>RT/RW</label><input type="text" id="ektpRt" class="v-input" placeholder="000/000" value="000/000"></div>
+            <div class="nx-field"><label>Kel/Desa</label><input type="text" id="ektpKel" class="v-input" placeholder="DESA CONTOH" value="DESA CONTOH"></div>
+            <div class="nx-field"><label>Kecamatan</label><input type="text" id="ektpKec" class="v-input" placeholder="KECAMATAN CONTOH" value="KECAMATAN CONTOH"></div>
+            <div class="nx-field"><label>Agama</label><input type="text" id="ektpAgama" class="v-input" placeholder="-" value="-"></div>
+            <div class="nx-field"><label>Status</label><input type="text" id="ektpStatus" class="v-input" placeholder="-" value="-"></div>
+            <div class="nx-field"><label>Pekerjaan</label><input type="text" id="ektpKerja" class="v-input" placeholder="CONTOH" value="CONTOH"></div>
+            <div class="nx-field"><label>Kewarganegaraan</label><input type="text" id="ektpWarga" class="v-input" placeholder="WNI" value="WNI"></div>
+            <div class="nx-field"><label>Berlaku Hingga</label><input type="text" id="ektpBerlaku" class="v-input" placeholder="DEMO" value="DEMO"></div>
+            <div class="nx-field"><label>Tanggal Terbit</label><input type="text" id="ektpTerbit" class="v-input" placeholder="KOTA DEMO, 01-01-2026" value="KOTA DEMO, 01-01-2026"></div>
+            <div class="nx-field nx-span-2"><label>Foto Demo Opsional</label><input type="file" id="ektpFoto" class="v-input" accept="image/*"></div>
+        </div>
+        <button class="v-btn" id="ektpBtn"><i class="fas fa-id-card"></i> Generate E-KTP Demo</button>
+        <div id="ektpResult"></div>
+    `;
+    document.getElementById('ektpBtn').onclick = async () => {
+        const v = id => (document.getElementById(id).value || '').trim();
+        const photo = await nxLoadLocalImage(document.getElementById('ektpFoto').files[0]).catch(() => null);
+        const canvas = document.createElement('canvas');
+        canvas.width = 1050;
+        canvas.height = 660;
+        const ctx = canvas.getContext('2d');
+        const bg = ctx.createLinearGradient(0, 0, 1050, 660);
+        bg.addColorStop(0, '#a7f3ff');
+        bg.addColorStop(0.45, '#dff9ff');
+        bg.addColorStop(1, '#6ccde3');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, 1050, 660);
+        ctx.fillStyle = 'rgba(255,255,255,.25)';
+        for (let x = -100; x < 1100; x += 70) {
+            ctx.beginPath();
+            ctx.arc(x, 120 + (x % 180), 110, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#13203a';
+        ctx.font = '900 42px Arial, sans-serif';
+        ctx.fillText('PROVINSI ' + (v('ektpProv') || 'PROVINSI DEMO').toUpperCase(), 525, 55);
+        ctx.font = '900 34px Arial, sans-serif';
+        ctx.fillText('KABUPATEN/KOTA ' + (v('ektpKota') || 'KOTA DEMO').toUpperCase(), 525, 96);
+        ctx.textAlign = 'left';
+        ctx.font = '900 38px Arial, sans-serif';
+        ctx.fillText('NIK', 55, 156);
+        ctx.font = '900 42px Arial, sans-serif';
+        ctx.fillText(': ' + (v('ektpNik') || '0000000000000000'), 150, 156);
+        const rows = [
+            ['Nama', v('ektpNama') || 'NAMA CONTOH'],
+            ['Tempat/Tgl Lahir', v('ektpTtl') || 'KOTA CONTOH, 01-01-2000'],
+            ['Jenis Kelamin', (v('ektpJk') || 'LAKI-LAKI') + '    Gol. Darah: ' + (v('ektpGol') || '-')],
+            ['Alamat', v('ektpAlamat') || 'JL. CONTOH NO. 01'],
+            ['RT/RW', v('ektpRt') || '000/000'],
+            ['Kel/Desa', v('ektpKel') || 'DESA CONTOH'],
+            ['Kecamatan', v('ektpKec') || 'KECAMATAN CONTOH'],
+            ['Agama', v('ektpAgama') || '-'],
+            ['Status Perkawinan', v('ektpStatus') || '-'],
+            ['Pekerjaan', v('ektpKerja') || 'CONTOH'],
+            ['Kewarganegaraan', v('ektpWarga') || 'WNI'],
+            ['Berlaku Hingga', v('ektpBerlaku') || 'DEMO']
+        ];
+        ctx.font = '700 24px Arial, sans-serif';
+        let y = 215;
+        rows.forEach(([label, val]) => {
+            ctx.fillStyle = '#18223a';
+            ctx.fillText(label, 55, y);
+            ctx.fillText(':', 285, y);
+            ctx.fillStyle = '#10192c';
+            ctx.fillText(String(val).toUpperCase(), 310, y);
+            y += 34;
+        });
+        nxRoundRect(ctx, 800, 190, 180, 230, 12);
+        ctx.fillStyle = '#eef7fb';
+        ctx.fill();
+        ctx.save();
+        nxRoundRect(ctx, 808, 198, 164, 214, 8);
+        ctx.clip();
+        if (photo) {
+            const ratio = Math.max(164 / photo.width, 214 / photo.height);
+            const w = photo.width * ratio, h = photo.height * ratio;
+            ctx.drawImage(photo, 808 + (164 - w) / 2, 198 + (214 - h) / 2, w, h);
+        } else {
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(808, 198, 164, 214);
+            ctx.fillStyle = '#64748b';
+            ctx.beginPath();
+            ctx.arc(890, 270, 42, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(890, 382, 70, Math.PI, 0);
+            ctx.fill();
+        }
+        ctx.restore();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#111827';
+        ctx.font = '700 22px Arial, sans-serif';
+        ctx.fillText((v('ektpKota') || 'KOTA DEMO').toUpperCase(), 890, 470);
+        ctx.font = '700 18px Arial, sans-serif';
+        ctx.fillText(v('ektpTerbit') || 'KOTA DEMO, 01-01-2026', 890, 500);
+        ctx.font = '900 22px Arial, sans-serif';
+        ctx.fillText('DEMO', 890, 565);
+        ctx.save();
+        ctx.translate(525, 335);
+        ctx.rotate(-0.45);
+        ctx.globalAlpha = 0.18;
+        ctx.fillStyle = '#b91c1c';
+        ctx.font = '900 60px Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('PARODI - BUKAN DOKUMEN RESMI', 0, 0);
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(15,23,42,.35)';
+        ctx.lineWidth = 3;
+        nxRoundRect(ctx, 15, 15, 1020, 630, 24);
+        ctx.stroke();
+        nxShowCanvas('ektpResult', canvas, 'ektp_demo_' + Date.now() + '.png');
+    };
+}
+
+
+
+
+function renderFakeLobby(body) {
+    let lobbyBlobUrl = '';
+    let lobbyType = 'ff';
+    body.innerHTML = `
+        <h2><i class="fas fa-gamepad"></i> Fake Lobby</h2>
+        <label>Pilih Game:</label>
+        <div class="provider-buttons" id="lobbyTypeBtn" style="margin-bottom:12px;">
+            <button class="provider-btn active" data-type="ff"><i class="fas fa-fire"></i> Free Fire</button>
+            <button class="provider-btn" data-type="ml"><i class="fas fa-sword"></i> Mobile Legends</button>
+        </div>
+        <label>Nickname:</label>
+        <input type="text" id="lobbyNick" class="v-input" placeholder="Masukkan nickname..." value="DikaTools">
+        <button class="v-btn" id="lobbyGenBtn"><i class="fas fa-bolt"></i> Generate</button>
+        <div id="lobbyResultDiv" style="display:none;">
+            <div class="iqc-preview" id="lobbyPreviewBox"></div>
+            <div class="btn-group" style="margin-top:10px;">
+                <button class="v-btn" id="lobbyDlBtn"><i class="fas fa-download"></i> Download PNG</button>
+            </div>
+        </div>
+    `;
+    document.querySelectorAll('#lobbyTypeBtn .provider-btn').forEach(btn => {
+        btn.addEventListener('click', function() {
+            document.querySelectorAll('#lobbyTypeBtn .provider-btn').forEach(b => b.classList.remove('active'));
+            this.classList.add('active');
+            lobbyType = this.dataset.type;
+        });
+    });
+    document.getElementById('lobbyGenBtn').onclick = async () => {
+        const nickname = document.getElementById('lobbyNick').value.trim() || 'DikaTools';
+        const resDiv = document.getElementById('lobbyResultDiv');
+        const preview = document.getElementById('lobbyPreviewBox');
+        resDiv.style.display = 'block';
+        preview.innerHTML = `<div style="color:#8b7ab8;padding:30px;text-align:center;"><i class="fas fa-spinner fa-spin" style="font-size:28px;"></i><br>Generating ${lobbyType === 'ff' ? 'Free Fire' : 'Mobile Legends'}...</div>`;
+        const url = lobbyType === 'ff'
+            ? `https://api.nexray.eu.cc/maker/fakelobyff?nickname=${encodeURIComponent(nickname)}`
+            : `https://api.nexray.eu.cc/maker/fakelobyml?avatar=https%3A%2F%2Ffiles.catbox.moe%2Feoyme6.jpg&nickname=${encodeURIComponent(nickname)}`;
+        try {
+            const { blob } = await nxFetchBlobWithBackup('nexray', nxBackupSources('Nexray', url));
+            if (lobbyBlobUrl) URL.revokeObjectURL(lobbyBlobUrl);
+            lobbyBlobUrl = URL.createObjectURL(blob);
+            preview.innerHTML = `<img src="${lobbyBlobUrl}" alt="Fake Lobby" style="width:100%;border-radius:12px;">`;
+        } catch (e) {
+            preview.innerHTML = `<div style="color:#ef4444;padding:20px;text-align:center;"><i class="fas fa-exclamation-circle"></i> Gagal generate. Coba lagi!</div>`;
+        }
+    };
+    document.getElementById('lobbyDlBtn').onclick = () => {
+        if (!lobbyBlobUrl) return;
+        const a = document.createElement('a');
+        a.href = lobbyBlobUrl;
+        a.download = `FakeLobby_${Date.now()}.png`;
+        a.click();
+    };
+}
+
+function renderWinquotes(body) {
+    body.innerHTML = `
+        <h2><i class="fa-brands fa-windows"></i> Windows Quotes</h2>
+        <p style="color:#8b7ab8;font-size:13px;margin-bottom:12px;">Buat gambar kutipan ala notifikasi Windows memakai API Nanzz, dengan backup/proxy otomatis.</p>
+        <textarea id="wqText" class="v-textarea" maxlength="240" placeholder="Masukkan kutipan..." style="min-height:96px;"></textarea>
+        <input id="wqAuthor" class="v-input" maxlength="50" placeholder="Nama / sumber (opsional)">
+        <button class="v-btn" id="wqBtn"><i class="fas fa-magic"></i> Buat Gambar</button>
+        <div id="wqResult"></div>`;
+    document.getElementById('wqBtn').onclick = async () => {
+        const text = document.getElementById('wqText').value.trim();
+        const author = document.getElementById('wqAuthor').value.trim();
+        const btn = document.getElementById('wqBtn');
+        const target = document.getElementById('wqResult');
+        if (!text) return alert('Isi teks quote terlebih dahulu!');
+        const finalText = author ? `${text}\n— ${author}` : text;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Menghubungi API...';
+        target.innerHTML = `<div class="result-box"><i class="fas fa-spinner spin"></i><br>Merender lewat API...</div>`;
+        try {
+            const { img, source } = await nxFetchImageWithBackup('nanzz', nxNanzzMakerSources('windows-quotes', finalText));
+            nxRenderImageResult(target, img, `windows_quote_${Date.now()}.png`, 'Dibuat lewat API Nanzz' + (source && source.name ? ' · ' + source.name : '') + '.');
+        } catch (e) {
+            target.innerHTML = `<div class="result-box" style="color:#ef4444;">Gagal membuat gambar lewat API: ${nxEscape(e.message)}</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-magic"></i> Buat Gambar';
+        }
+    };
+}
+
+
+function nxSecureRandomString(length, pool) {
+    const cryptoApi = window.crypto;
+    if (!cryptoApi || typeof cryptoApi.getRandomValues !== 'function') {
+        throw new Error('SECURE_RANDOM_UNAVAILABLE');
+    }
+    const size = Math.max(8, Math.min(128, Number(length) || 14));
+    const alphabet = String(pool || '');
+    const unbiasedLimit = 256 - (256 % alphabet.length);
+    let output = '';
+    while (output.length < size) {
+        const bytes = new Uint8Array(Math.min(64, (size - output.length) * 2));
+        cryptoApi.getRandomValues(bytes);
+        for (const byte of bytes) {
+            if (byte >= unbiasedLimit) continue;
+            output += alphabet[byte % alphabet.length];
+            if (output.length === size) break;
+        }
+    }
+    return output;
+}
+
+function renderPwgen(body) {
+    body.innerHTML = `
+        <h2><i class="fas fa-key"></i> Password Generator</h2>
+        <label>Panjang: <span id="lengthVal" style="font-weight:bold;color:#c084fc;">14</span></label>
+        <input type="range" id="pwLen" min="8" max="32" value="14" style="width:100%;margin:10px 0;accent-color:#7c3aed;">
+        <button class="v-btn" id="genPwBtn"><i class="fas fa-shield-alt"></i> Generate</button>
+        <div id="pwResult" aria-live="polite"></div>
+    `;
+    const lengthInput = document.getElementById('pwLen');
+    const lengthValue = document.getElementById('lengthVal');
+    lengthInput.addEventListener('input', () => { lengthValue.textContent = lengthInput.value; });
+    document.getElementById('genPwBtn').onclick = () => {
+        const len = parseInt(lengthInput.value, 10);
+        const pool = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()";
+        const target = document.getElementById('pwResult');
+        try {
+            const password = nxSecureRandomString(len, pool);
+            const box = document.createElement('div');
+            box.className = 'result-box';
+            const output = document.createElement('input');
+            output.type = 'text';
+            output.className = 'v-input';
+            output.readOnly = true;
+            output.value = password;
+            output.style.cssText = 'text-align:center;font-family:monospace;font-size:16px;background:rgba(168,85,247,0.04);';
+            const copy = document.createElement('button');
+            copy.type = 'button';
+            copy.className = 'v-btn';
+            copy.style.cssText = 'margin-top:8px;background:rgba(168,85,247,0.12);';
+            copy.textContent = 'Salin';
+            copy.addEventListener('click', async () => {
+                try {
+                    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') throw new Error('CLIPBOARD_UNAVAILABLE');
+                    await navigator.clipboard.writeText(password);
+                    copy.textContent = 'Tersalin!';
+                    setTimeout(() => { copy.textContent = 'Salin'; }, 1400);
+                } catch {
+                    output.focus();
+                    output.select();
+                    copy.textContent = 'Pilih lalu salin';
+                }
+            });
+            box.append(output, copy);
+            target.replaceChildren(box);
+        } catch {
+            const error = document.createElement('div');
+            error.className = 'result-box';
+            error.style.color = '#ef4444';
+            error.textContent = 'Generator acak aman tidak tersedia di browser ini.';
+            target.replaceChildren(error);
+        }
+    };
+}
+
+function renderMorse(body) {
+    body.innerHTML = `
+        <h2><i class="fas fa-tower-broadcast"></i> Morse Converter</h2>
+        <div style="display:flex;gap:8px;margin-bottom:12px;">
+            <button class="provider-btn active" id="modeT2M" style="flex:1;"><i class="fas fa-keyboard"></i> Teks → Morse</button>
+            <button class="provider-btn" id="modeM2T" style="flex:1;"><i class="fas fa-braille"></i> Morse → Teks</button>
+        </div>
+        <div style="position:relative;">
+            <textarea id="morseIn" class="v-textarea" style="height:80px;resize:none;padding-right:40px;" placeholder="Ketik teks di sini..."></textarea>
+            <button id="morseClearBtn" title="Hapus" style="position:absolute;top:8px;right:8px;background:rgba(239,68,68,0.12);border:none;border-radius:8px;width:28px;height:28px;color:#ef4444;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;"><i class="fas fa-times"></i></button>
+        </div>
+        <div id="morseVisual" style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 0 4px;min-height:32px;"></div>
+        <div id="morseResult" style="margin-top:6px;"></div>
+        <div id="morseActions" style="display:none;gap:8px;margin-top:10px;display:none;">
+            <button class="v-btn" id="morsePlayBtn" style="background:rgba(168,85,247,0.1);border:1px solid rgba(168,85,247,0.2);"><i class="fas fa-volume-up"></i> Putar Suara</button>
+            <button class="v-btn" id="morseCopyBtn" style="background:rgba(59,130,246,0.08);border:1px solid rgba(59,130,246,0.15);"><i class="fas fa-copy"></i> Salin Hasil</button>
+        </div>
+        <div id="morseSpeedWrap" style="margin-top:12px;display:none;">
+            <label style="font-size:11px;color:#6a5a8a;font-weight:700;">KECEPATAN PUTAR</label>
+            <input type="range" id="morseSpeed" min="1" max="5" value="3" style="width:100%;accent-color:#a855f7;margin-top:6px;">
+            <div style="display:flex;justify-content:space-between;font-size:10px;color:#6a5a8a;font-weight:700;"><span>Lambat</span><span>Cepat</span></div>
+        </div>
+    `;
+    const dict = { 'A': '.-', 'B': '-...', 'C': '-.-.', 'D': '-..', 'E': '.', 'F': '..-.', 'G': '--.', 'H': '....', 'I': '..', 'J': '.---', 'K': '-.-', 'L': '.-..', 'M': '--', 'N': '-.', 'O': '---', 'P': '.--.', 'Q': '--.-', 'R': '.-.', 'S': '...', 'T': '-', 'U': '..-', 'V': '...-', 'W': '.--', 'X': '-..-', 'Y': '-.--', 'Z': '--..', '1': '.----', '2': '..---', '3': '...--', '4': '....-', '5': '.....', '6': '-....', '7': '--...', '8': '---..', '9': '----.', '0': '-----', ' ': '/' };
+    const rev = {}; for (let k in dict) rev[dict[k]] = k;
+    let currentMode = 't2m';
+    let lastOut = '';
+    let isPlaying = false;
+
+    function updateVisualDots(morseStr) {
+        const vis = document.getElementById('morseVisual');
+        if (!morseStr) { vis.innerHTML = ''; return; }
+        vis.innerHTML = morseStr.split('').map(c => {
+            if (c === '.') return `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#a855f7;box-shadow:0 0 6px #a855f7;animation:morsePop 0.2s ease;"></span>`;
+            if (c === '-') return `<span style="display:inline-block;width:26px;height:10px;border-radius:5px;background:#6366f1;box-shadow:0 0 6px #6366f1;animation:morsePop 0.2s ease;"></span>`;
+            if (c === ' ') return `<span style="display:inline-block;width:10px;"></span>`;
+            if (c === '/') return `<span style="display:inline-block;width:18px;height:10px;background:rgba(255,255,255,0.1);border-radius:3px;"></span>`;
+            return '';
+        }).join('');
+    }
+
+    if (!document.getElementById('morsePopStyle')) {
+        const s = document.createElement('style');
+        s.id = 'morsePopStyle';
+        s.textContent = '@keyframes morsePop{from{transform:scale(0);opacity:0}to{transform:scale(1);opacity:1}}';
+        document.head.appendChild(s);
+    }
+
+    function doConvert() {
+        const val = document.getElementById('morseIn').value.trim().toUpperCase();
+        const resDiv = document.getElementById('morseResult');
+        const actions = document.getElementById('morseActions');
+        const speedWrap = document.getElementById('morseSpeedWrap');
+        if (!val) { resDiv.innerHTML = ''; updateVisualDots(''); actions.style.display = 'none'; speedWrap.style.display = 'none'; lastOut = ''; return; }
+        let out = '';
+        if (currentMode === 't2m') {
+            let arr = []; for (let c of val) { arr.push(dict[c] || '?'); } out = arr.join(' ');
+            updateVisualDots(out);
+        } else {
+            let tokens = val.split(' ');
+            for (let t of tokens) { if (rev[t]) out += rev[t]; else if (t === '/') out += ' '; else if (t === '') out += ''; else out += '?'; }
+            updateVisualDots('');
+        }
+        lastOut = out;
+        resDiv.innerHTML = `<div class="result-box" style="background:rgba(168,85,247,0.06);border:1px solid rgba(168,85,247,0.15);border-radius:14px;padding:14px;margin-top:4px;"><p style="font-size:10px;font-weight:900;color:#6a5a8a;letter-spacing:1px;margin-bottom:6px;">HASIL</p><p style="font-family:monospace;font-size:${currentMode==='t2m'?'17':'20'}px;font-weight:700;word-break:break-all;letter-spacing:${currentMode==='t2m'?'3':'1'}px;color:#c084fc;line-height:1.6;">${out}</p></div>`;
+        actions.style.display = 'flex';
+        if (currentMode === 't2m') speedWrap.style.display = 'block';
+    }
+
+    document.getElementById('morseIn').addEventListener('input', doConvert);
+    document.getElementById('morseClearBtn').addEventListener('click', () => {
+        document.getElementById('morseIn').value = '';
+        doConvert();
+    });
+    document.getElementById('modeT2M').addEventListener('click', () => {
+        currentMode = 't2m';
+        document.getElementById('modeT2M').classList.add('active');
+        document.getElementById('modeM2T').classList.remove('active');
+        document.getElementById('morseIn').placeholder = 'Ketik teks di sini...';
+        document.getElementById('morseIn').value = '';
+        doConvert();
+    });
+    document.getElementById('modeM2T').addEventListener('click', () => {
+        currentMode = 'm2t';
+        document.getElementById('modeM2T').classList.add('active');
+        document.getElementById('modeT2M').classList.remove('active');
+        document.getElementById('morseIn').placeholder = 'Ketik kode morse (titik, strip, spasi)...';
+        document.getElementById('morseIn').value = '';
+        doConvert();
+    });
+    document.getElementById('morseCopyBtn').addEventListener('click', () => {
+        if (!lastOut) return;
+        navigator.clipboard.writeText(lastOut).then(() => {
+            const btn = document.getElementById('morseCopyBtn');
+            btn.innerHTML = '<i class="fas fa-check"></i> Tersalin!';
+            setTimeout(() => { btn.innerHTML = '<i class="fas fa-copy"></i> Salin Hasil'; }, 1500);
+        });
+    });
+    document.getElementById('morsePlayBtn').addEventListener('click', () => {
+        if (!lastOut || currentMode !== 't2m' || isPlaying) return;
+        const speed = parseInt(document.getElementById('morseSpeed').value);
+        const dotDur = 0.22 - (speed - 1) * 0.04;
+        isPlaying = true;
+        const btn = document.getElementById('morsePlayBtn');
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Memutar...';
+        const ctx = new(window.AudioContext || window.webkitAudioContext)();
+        let time = ctx.currentTime;
+        const dot = dotDur, dash = dot * 3;
+        const dots = document.getElementById('morseVisual').children;
+        let totalDur = 0;
+        lastOut.split('').forEach(char => {
+            if (char === '.') totalDur += dot + dot;
+            else if (char === '-') totalDur += dash + dot;
+            else if (char === ' ') totalDur += dash;
+            else if (char === '/') totalDur += dot * 7;
+        });
+        lastOut.split('').forEach(char => {
+            if (char === '.' || char === '-') {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(620, time);
+                const dur = char === '.' ? dot : dash;
+                osc.connect(gain); gain.connect(ctx.destination);
+                gain.gain.setValueAtTime(0, time);
+                gain.gain.linearRampToValueAtTime(0.18, time + 0.01);
+                gain.gain.setValueAtTime(0.18, time + dur - 0.01);
+                gain.gain.linearRampToValueAtTime(0, time + dur);
+                osc.start(time); osc.stop(time + dur + 0.02);
+                time += dur + dot;
+            } else if (char === ' ') time += dash;
+            else if (char === '/') time += dot * 7;
+        });
+        setTimeout(() => {
+            isPlaying = false;
+            btn.innerHTML = '<i class="fas fa-volume-up"></i> Putar Suara';
+        }, totalDur * 1000 + 300);
+    });
+}
+
+(function bootToolCatalog(){
+    // Render katalog lokal langsung agar halaman tidak menunggu Supabase/API.
+    renderAll();
+    var schedule = window.NexoraScheduleIdle || function(task){ setTimeout(task, 320); };
+    schedule(async function(){
+        var changed = await applyDatabaseToolConfiguration();
+        if (changed) renderAll();
+    }, { timeout: 1800 });
+})();
+initDownloadHistory();
+
+
